@@ -9,20 +9,46 @@ import java.util.Scanner;
 
 public class VulnerableApp {
 
-    private static final String DB_URL = "jdbc:mysql://mydatabase.com/mydb";
-    private static final String DB_USER = "admin";
-    private static final String DB_PASSWORD = "secret123";
+    // Read DB connection details from environment variables to avoid hardcoding secrets in the repo
+    private static final String DB_URL = System.getenv("DB_URL");
+    private static final String DB_USER = System.getenv("DB_USER");
+    private static final String DB_PASSWORD = System.getenv("DB_PASSWORD");
 
     public static String getUserInput() {
         Scanner scanner = new Scanner(System.in);
         System.out.print("Enter your name: ");
-        return scanner.nextLine();
+        String input = scanner.nextLine();
+        // Basic input validation / sanitization: allow only letters and spaces, and limit length
+        if (input == null) {
+            return "";
+        }
+        input = input.replaceAll("[^a-zA-Z\\s]", ""); // remove unexpected characters
+        if (input.length() > 100) {
+            input = input.substring(0, 100);
+        }
+        return input;
     }
 
     public static void sendEmail(String to, String subject, String body) {
+        /*
+         * Avoid passing user-controlled data into a shell command string.
+         * Use ProcessBuilder to invoke the 'mail' command and write the body to its stdin.
+         * This prevents shell interpretation/injection of the parameters.
+         */
         try {
-            String command = String.format("echo %s | mail -s \"%s\" %s", body, subject, to);
-            Runtime.getRuntime().exec(command);
+            ProcessBuilder pb = new ProcessBuilder("mail", "-s", subject, to);
+            Process proc = pb.start();
+
+            try (OutputStream os = proc.getOutputStream()) {
+                if (body != null) {
+                    os.write(body.getBytes());
+                }
+                os.flush();
+            }
+
+            // Wait for process to complete (optional)
+            proc.waitFor();
+
         } catch (Exception e) {
             System.out.println("Error sending email: " + e.getMessage());
         }
@@ -31,9 +57,12 @@ public class VulnerableApp {
     public static String getData() {
         StringBuilder result = new StringBuilder();
         try {
-            URL url = new URL("http://insecure-api.com/get-data");
+            // Use HTTPS to avoid transmitting sensitive data over plaintext HTTP
+            URL url = new URL("https://insecure-api.com/get-data");
             HttpURLConnection conn = (HttpURLConnection) url.openConnection();
             conn.setRequestMethod("GET");
+            conn.setConnectTimeout(10000);
+            conn.setReadTimeout(10000);
 
             InputStream inputStream = conn.getInputStream();
             BufferedReader reader = new BufferedReader(new InputStreamReader(inputStream));
@@ -52,11 +81,23 @@ public class VulnerableApp {
     }
 
     public static void saveToDb(String data) {
-        String query = "INSERT INTO mytable (column1, column2) VALUES ('" + data + "', 'Another Value')";
-        try (Connection conn = DriverManager.getConnection(DB_URL, DB_USER, DB_PASSWORD);
-             Statement stmt = conn.createStatement()) {
+        /*
+         * Use a parameterized PreparedStatement to avoid SQL injection.
+         * DB credentials are read from environment variables above.
+         */
+        String query = "INSERT INTO mytable (column1, column2) VALUES (?, ?)";
+        if (DB_URL == null || DB_USER == null || DB_PASSWORD == null) {
+            System.out.println("Database credentials are not set in environment variables. Aborting save.");
+            return;
+        }
 
-            stmt.executeUpdate(query);
+        try (Connection conn = DriverManager.getConnection(DB_URL, DB_USER, DB_PASSWORD);
+             PreparedStatement pstmt = conn.prepareStatement(query)) {
+
+            pstmt.setString(1, data);
+            pstmt.setString(2, "Another Value");
+
+            pstmt.executeUpdate();
             System.out.println("Data saved to database.");
 
         } catch (SQLException e) {
